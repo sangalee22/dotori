@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, View, Text, Image, ScrollView, Animated, PanResponder, Dimensions, ActivityIndicator, Modal, Pressable, KeyboardAvoidingView, Platform, TouchableOpacity, InputAccessoryView, Keyboard } from 'react-native';
+import { StyleSheet, View, Text, Image, ScrollView, Animated, PanResponder, Dimensions, Modal, Pressable, KeyboardAvoidingView, Platform, TouchableOpacity, InputAccessoryView, Keyboard } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -215,6 +215,7 @@ export default function BookDetail({
   const [showUpToMyProgress, setShowUpToMyProgress] = React.useState(false); // Filter reviews by progress
   const [sortOrder, setSortOrder] = React.useState('latest'); // 'latest' or 'likes'
   const [isSortModalVisible, setIsSortModalVisible] = React.useState(false);
+  const [descExpanded, setDescExpanded] = React.useState(false);
   const sortModalTranslateY = React.useRef(new Animated.Value(300)).current;
 
   // Sticky tab calculation
@@ -736,7 +737,7 @@ export default function BookDetail({
           bookIsbn: isbn,
           book: {
             title: displayTitle,
-            author: mainAuthors.length > 0 ? mainAuthors.map(a => a.name).join(', ') : author.split(',')[0].trim(),
+            author: mainAuthors.length > 0 ? mainAuthors.map(a => a.name).join(', ') : (author?.split(',')[0]?.trim() ?? ''),
             cover: displayCover,
           },
           createdAt: new Date().toISOString(),
@@ -841,7 +842,7 @@ export default function BookDetail({
   const displayPubDate = bookData?.pubDate || '-';
   const displayPages = bookData?.subInfo?.itemPage ? `${bookData.subInfo.itemPage}p` : '-';
   const displayCategory = bookData?.categoryName
-    ? (bookData.categoryName.split('>')[2] ?? '-')
+    ? (bookData.categoryName.split('>').pop().trim() || '-')
     : '-';
 
   return (
@@ -875,7 +876,7 @@ export default function BookDetail({
           <BookTopSection
             bookTitle={displayTitle}
             bookSubtitle={displaySubtitle}
-            author={mainAuthors.length > 0 ? mainAuthors.map(a => a.name).join(', ') : author.split(',')[0].trim()}
+            author={mainAuthors.length > 0 ? mainAuthors.map(a => a.name).join(', ') : (author?.split(',')[0]?.trim() ?? '')}
             coverImage={displayCover}
             paddingTop={insets.top + 70}
             isLoading={isLoading}
@@ -953,7 +954,7 @@ export default function BookDetail({
           {activeTab === 'info' && (
           <>
           <View style={styles.bookSummarySection}>
-            <View style={styles.bookSummaryContainer}>
+            {(isLoading || displayDescription.length > 0) && <View style={styles.bookSummaryContainer}>
               {isLoading ? (
                 <View style={{ gap: 8, flex: 1 }}>
                   <Skeleton width="100%" height={14} borderRadius={4} />
@@ -962,13 +963,28 @@ export default function BookDetail({
                 </View>
               ) : (
                 <>
-                  <Text style={styles.bookSummaryText}>{displayDescription}</Text>
+                  <Text
+                    style={styles.bookSummaryText}
+                    numberOfLines={descExpanded ? undefined : 3}
+                  >
+                    {displayDescription}
+                  </Text>
+                  {displayDescription.length > 0 && (
+                    <Button
+                      variant="text"
+                      size="small"
+                      onPress={() => setDescExpanded(v => !v)}
+                      style={{ alignSelf: 'flex-start', paddingHorizontal: 0 }}
+                    >
+                      {descExpanded ? '접기' : '더보기'}
+                    </Button>
+                  )}
                   <View style={styles.bookSummaryIcon}>
                     <CommentLargeIcon width={60} height={60} />
                   </View>
                 </>
               )}
-            </View>
+            </View>}
 
             {/* Book Info Details */}
             <View style={styles.bookInfoDetails}>
@@ -1565,16 +1581,6 @@ const styles = StyleSheet.create({
   scrollView: {
     flex: 1,
   },
-  contentSection: {
-    padding: Spacing.md,
-    minHeight: 400,
-  },
-  sectionPlaceholder: {
-    ...Typography.body1Regular,
-    color: Colors.gray600,
-    textAlign: 'center',
-    paddingVertical: Spacing.huge,
-  },
   // Section Detail Styles
   sectionDetail: {
     paddingBottom: 120,
@@ -1677,21 +1683,11 @@ const styles = StyleSheet.create({
     color: Colors.gray900,
     flexShrink: 1,
   },
-  infoValueRole: {
-    ...Typography.body1Regular,
-    color: Colors.gray700,
-    flexShrink: 1,
-  },
   infoValueRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
     flexWrap: 'wrap',
-  },
-  infoValueColumn: {
-    flexDirection: 'column',
-    flex: 1,
-    gap: Spacing.xs,
   },
   infoValueSecondary: {
     ...Typography.body1Regular,
@@ -1778,42 +1774,6 @@ const styles = StyleSheet.create({
   writeReviewButton: {
     width: 140,
   },
-  readingStatusButton: {
-    flex: 1,
-    backgroundColor: Colors.gray100,
-    borderRadius: BorderRadius.xl,
-    paddingHorizontal: Spacing.xl,
-    paddingVertical: 10,
-    justifyContent: 'center',
-    gap: Spacing.xs,
-    maxWidth: 296,
-    width: '100%',
-  },
-  readingStatusContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: Spacing.xs,
-  },
-  readingProgressText: {
-    ...Typography.headline3Bold,
-    color: Colors.gray900,
-  },
-  readingStatusText: {
-    ...Typography.headline3Medium,
-    color: Colors.gray900,
-  },
-  readingProgressBar: {
-    height: 4,
-    backgroundColor: Colors.white,
-    borderRadius: 10,
-    overflow: 'hidden',
-  },
-  readingProgressFill: {
-    height: '100%',
-    backgroundColor: Colors.primary500,
-    borderRadius: 10,
-  },
   completedButton: {
     flex: 1,
     maxWidth: 296,
@@ -1827,12 +1787,6 @@ const styles = StyleSheet.create({
     ...Typography.headline3Medium,
     color: Colors.gray900,
     marginLeft: Spacing.sm,
-  },
-  // Page Edit Modal Styles
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.7)',
-    justifyContent: 'flex-end',
   },
   modalContent: {
     overflow: 'hidden',
@@ -1851,11 +1805,6 @@ const styles = StyleSheet.create({
   },
   button: {
     flex: 1,
-  },
-  completeBtnWrapper: {
-    flex: 1,
-    alignItems: 'center',
-    gap: Spacing.sm,
   },
   // Review Modal Styles
   reviewModalOverlay: {
@@ -1976,7 +1925,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 0,
     right: 0,
-    // backgroundColor: 'rgba(255, 255, 255, 0.8)',
     width: 28,
     height: 28,
 
@@ -1995,7 +1943,6 @@ const styles = StyleSheet.create({
     color: Colors.gray700,
   },
   emptyReviewCard: {
-    // padding: Spacing.xl,
     alignItems: 'center',
     gap: Spacing.xs,
   },

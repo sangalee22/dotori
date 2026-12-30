@@ -1,11 +1,11 @@
 import React from 'react';
-import { View, Text, Image, TouchableOpacity, StyleSheet, Modal, ScrollView, KeyboardAvoidingView, ActivityIndicator, Platform, Animated, Easing, PanResponder, Pressable, AppState, Keyboard, NativeModules } from 'react-native';
+import { View, Text, Image, TouchableOpacity, StyleSheet, Modal, ScrollView, ActivityIndicator, Platform, Animated, Easing, PanResponder, Pressable, AppState, Keyboard, NativeModules } from 'react-native';
 
 // iOS Live Activity (Dynamic Island + 잠금화면 타이머) 헬퍼
 const _liveActivityModule = Platform.OS === 'ios' ? NativeModules.LiveActivityModule : null;
 const LiveActivity = {
-  start: (bookTitle, timerStartTimestamp, elapsedSeconds) => {
-    _liveActivityModule?.startActivity?.({ bookTitle: bookTitle ?? '독서 중', timerStartTimestamp, elapsedSeconds });
+  start: (bookTitle, timerStartTimestamp, elapsedSeconds, coverImageUrl) => {
+    _liveActivityModule?.startActivity?.({ bookTitle: bookTitle ?? '독서 중', timerStartTimestamp, elapsedSeconds, coverImageUrl: coverImageUrl ?? '' });
   },
   pause: (elapsedSeconds) => {
     _liveActivityModule?.updateActivity?.({ isPlaying: false, elapsedSeconds, timerStartTimestamp: Date.now() / 1000 });
@@ -30,7 +30,6 @@ import PlayIcon from './PlayIcon';
 import PauseIcon from './PauseIcon';
 import DefaultHeader from './DefaultHeader';
 import CloseIcon from './CloseIcon';
-import DeleteIcon from './DeleteIcon';
 import TrashIcon from './TrashIcon';
 import TextField from './TextField';
 import EmptyState from './EmptyState';
@@ -45,7 +44,6 @@ import ReadingResultCard, { CARD_WIDTH, CARD_HEIGHT } from './ReadingResultCard'
 import Toast from './Toast';
 import Switch from './Switch';
 import ResultStyleTab from './ResultStyleTab';
-import PopupHeader from './PopupHeader';
 import { logEvent } from '../services/analytics';
 import { useToast } from '../contexts/ToastContext';
 
@@ -72,7 +70,6 @@ function AddRecordForm({ addRecordBook, addRecordDate, addRecordStartPage, setAd
   const endPageNum = parseInt(addRecordEndPage);
   const exceedsTotal = addRecordBook?.totalPages > 0 && !isNaN(endPageNum) && endPageNum > addRecordBook.totalPages;
   const exceedsNext = nextStartPage !== null && nextStartPage > 0 && addRecordEndPage.trim() !== '' && !isNaN(endPageNum) && endPageNum >= nextStartPage;
-  const isBlocked = false;
   const startBelowPrev = prevEndPage !== null && addRecordStartPage.trim() !== '' && !isNaN(startPageNum) && startPageNum < prevEndPage;
   const endBelowPrev = prevEndPage !== null && addRecordEndPage.trim() !== '' && !isNaN(endPageNum) && endPageNum <= prevEndPage;
   const numOnly = (setter) => (t) => setter(t.replace(/[^0-9]/g, ''));
@@ -177,14 +174,6 @@ function AddRecordForm({ addRecordBook, addRecordDate, addRecordStartPage, setAd
           <Text style={arStyles.helpText}>분·초는 59까지 입력 가능합니다</Text>
         </View>
 
-        {/* 이후 날짜 기록 제한 안내 */}
-        {isBlocked && (
-          <View style={arStyles.infoBox}>
-            <Text style={arStyles.infoText}>
-              이후 날짜에 읽기 시작한 페이지보다 작은 값만 입력할 수 있습니다.{'\n'}이후 날짜의 독서 기록을 먼저 수정해주세요.
-            </Text>
-          </View>
-        )}
       </ScrollView>
 
       <View style={[arStyles.footer, { paddingBottom: insets.bottom + Spacing.md }]}>
@@ -192,7 +181,7 @@ function AddRecordForm({ addRecordBook, addRecordDate, addRecordStartPage, setAd
           variant="primary"
           size="xxlarge"
           style={arStyles.button}
-          disabled={!addRecordEndPage.trim() || exceedsTotal || exceedsNext || endBelowPrev || startBelowPrev || isBlocked}
+          disabled={!addRecordEndPage.trim() || exceedsTotal || exceedsNext || endBelowPrev || startBelowPrev}
           onPress={() => onSave(parseInt(addRecordStartPage) || 0, endPageNum || 0, getDuration())}
         >
           기록
@@ -359,6 +348,8 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
   // 타임스탬프 기반 타이머 — 앱 종료/백그라운드 후에도 경과 시간 보존
   const sessionStartTsRef = React.useRef(null); // 현재 세션 시작 시각 (ms)
   const elapsedBaseRef = React.useRef(0);        // 이전 세션까지의 누적 초
+  // AppState 클로저 stale 방지용 ref (isPlaying state와 항상 동기화)
+  const isPlayingRef = React.useRef(false);
 
   const getCurrentElapsed = React.useCallback(() => {
     if (sessionStartTsRef.current) {
@@ -369,6 +360,10 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
   const [isTimerSheetVisible, setIsTimerSheetVisible] = React.useState(false);
   const [timerToast, setTimerToast] = React.useState({ visible: false, message: '', requestId: 0 });
   const timerToastTimerRef = React.useRef(null);
+  React.useEffect(() => () => {
+    clearTimeout(resultToastTimerRef.current);
+    clearTimeout(timerToastTimerRef.current);
+  }, []);
   const showTimerToast = React.useCallback((message) => {
     clearTimeout(timerToastTimerRef.current);
     setTimerToast(prev => ({ visible: true, message, requestId: prev.requestId + 1 }));
@@ -377,6 +372,7 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
   const timerSheetHeightRef = React.useRef(800);
   const timerSheetTranslateY = React.useRef(new Animated.Value(800)).current;
   const isTimerSheetClosingRef = React.useRef(false);
+  const closeAnimIdRef = React.useRef(0);
   const timerConfirmTypeRef = React.useRef(null);
   const timerSheetPanResponder = React.useRef(
     PanResponder.create({
@@ -441,6 +437,8 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
   React.useEffect(() => { timerBookRef.current = timerBook; }, [timerBook]);
   React.useEffect(() => { onActiveTimerChange?.(timerBook?.isbn ?? null); }, [timerBook]);
   const [timerBookTotalPages, setTimerBookTotalPages] = React.useState(0);
+  const timerBookTotalPagesRef = React.useRef(0);
+  React.useEffect(() => { timerBookTotalPagesRef.current = timerBookTotalPages; }, [timerBookTotalPages]);
   const [manualResultBook, setManualResultBook] = React.useState(null);
   const [manualResultTotalPages, setManualResultTotalPages] = React.useState(0);
   const isBookSelectingRef = React.useRef(false);
@@ -533,9 +531,10 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
   }, []);
 
   React.useEffect(() => {
+    isPlayingRef.current = isPlaying;
     if (isPlaying) {
       sessionStartTsRef.current = Date.now();
-      timerRef.current = setInterval(() => setElapsed(getCurrentElapsed()), 1000);
+      setElapsed(getCurrentElapsed()); // 재생 시작 즉시 표시 갱신
       AsyncStorage.removeItem('timerPendingState').catch(() => {});
       AsyncStorage.setItem('timerState', JSON.stringify({
         isPlaying: true,
@@ -543,15 +542,14 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
         elapsedBase: elapsedBaseRef.current,
         selectedBook,
         readingStartPage,
-        selectedBookTotalPages,
+        selectedBookTotalPages: timerBookTotalPagesRef.current,
         readingStartTime: readingStartTime?.toISOString() ?? null,
       })).catch(() => {});
       // Live Activity 시작/재개: timerStartTimestamp = 가상 시작 시각(초)
       const timerStartTimestamp = sessionStartTsRef.current / 1000 - elapsedBaseRef.current;
       const book = timerBookRef.current;
-      LiveActivity.start(book?.title ?? '독서 중', timerStartTimestamp, elapsedBaseRef.current);
+      LiveActivity.start(book?.title ?? '독서 중', timerStartTimestamp, elapsedBaseRef.current, book?.coverImage);
     } else {
-      clearInterval(timerRef.current);
       if (sessionStartTsRef.current) {
         elapsedBaseRef.current = getCurrentElapsed();
         sessionStartTsRef.current = null;
@@ -566,36 +564,78 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
           elapsedBase: elapsedBaseRef.current,
           selectedBook,
           readingStartPage,
-          selectedBookTotalPages,
+          selectedBookTotalPages: timerBookTotalPagesRef.current,
           readingStartTime: readingStartTime?.toISOString() ?? null,
         })).catch(() => {});
         // Live Activity 일시정지 상태로 업데이트
         LiveActivity.pause(elapsedBaseRef.current);
       }
     }
-    return () => clearInterval(timerRef.current);
   }, [isPlaying]);
 
+  // 영구 인터벌 — 마운트 시 한 번만 시작 (AppState 'active'에서도 재시작)
+  React.useEffect(() => {
+    timerRef.current = setInterval(() => setElapsed(getCurrentElapsed()), 1000);
+    return () => clearInterval(timerRef.current);
+  }, []);
+
+  // Live Activity 버튼 URL 핸들링 (com.sanga.dotori://timer/toggle|complete)
+  React.useEffect(() => {
+    const { Linking } = require('react-native');
+    const handleUrl = ({ url }) => {
+      if (url === 'com.sanga.dotori://timer/toggle') {
+        setIsPlaying(prev => !prev);
+      } else if (url === 'com.sanga.dotori://timer/complete') {
+        handleTimerCompleteRef.current?.();
+      }
+    };
+    // 앱이 종료된 상태에서 Live Activity 버튼으로 실행된 경우
+    Linking.getInitialURL().then(url => { if (url) handleUrl({ url }); }).catch(() => {});
+    const sub = Linking.addEventListener('url', handleUrl);
+    return () => sub.remove();
+  }, []);
+
   // 앱 백그라운드 전환 시 timerState 저장 + 포그라운드 복귀 시 경과 시간 재계산
+  // isPlaying은 클로저 stale 문제로 ref 사용
   React.useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
-      if ((next === 'background' || next === 'inactive') && isPlaying && sessionStartTsRef.current) {
+      if (next === 'background' || next === 'inactive') {
+        // 백그라운드에서 인터벌 중단 — 시뮬레이터/실기기 모두 JS는 계속 실행되므로
+        // 멈추지 않으면 setElapsed 렌더 명령이 native queue에 쌓여 포그라운드 복귀 시 touch freeze 유발
+        clearInterval(timerRef.current);
         // 강제 종료 직전 최신 상태 저장
-        AsyncStorage.setItem('timerState', JSON.stringify({
-          isPlaying: true,
-          sessionStartTs: sessionStartTsRef.current,
-          elapsedBase: elapsedBaseRef.current,
-          selectedBook: timerBook,
-          readingStartPage,
-          selectedBookTotalPages,
-          readingStartTime: readingStartTime?.toISOString() ?? null,
-        })).catch(() => {});
-      } else if (next === 'active' && isPlaying && sessionStartTsRef.current) {
-        setElapsed(getCurrentElapsed());
+        if (isPlayingRef.current && sessionStartTsRef.current) {
+          AsyncStorage.setItem('timerState', JSON.stringify({
+            isPlaying: true,
+            sessionStartTs: sessionStartTsRef.current,
+            elapsedBase: elapsedBaseRef.current,
+            selectedBook: timerBook,
+            readingStartPage,
+            selectedBookTotalPages: timerBookTotalPagesRef.current,
+            readingStartTime: readingStartTime?.toISOString() ?? null,
+          })).catch(() => {});
+        }
+        // Modal VC들을 백그라운드 전에 닫음 (timerSheet는 View overlay로 전환됐으므로 제외)
+        setIsModalOpen(false);
+        setIsPageModalVisible(false);
+        setIsConflictModalVisible(false);
+        setIsConflictPageModalVisible(false);
+        setIsEndPageModalVisible(false);
+        setIsCardMenuVisible(false);
+        setIsAddRecordEditVisible(false);
+        // isResultModalVisible은 독서 결과 데이터 보존을 위해 닫지 않음
+      } else if (next === 'active') {
+        // 인터벌 재시작 + elapsed 즉시 갱신만 — background에서 이미 모달/애니메이션 정리 완료
+        clearInterval(timerRef.current);
+        timerRef.current = setInterval(() => setElapsed(getCurrentElapsed()), 1000);
+        if (isPlayingRef.current) {
+          if (!sessionStartTsRef.current) sessionStartTsRef.current = Date.now();
+          setElapsed(getCurrentElapsed());
+        }
       }
     });
     return () => sub.remove();
-  }, [isPlaying, getCurrentElapsed, timerBook, readingStartPage, readingStartTime]);
+  }, [timerBook, readingStartPage, readingStartTime]);
 
   // 앱 재시작 시 타이머 상태 복원
   React.useEffect(() => {
@@ -637,6 +677,10 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
           // 실행 중이었던 경우 → 종료된 동안 경과 시간 포함해 재개
           const restored = elapsedBase + Math.floor((Date.now() - sessionStartTs) / 1000);
           elapsedBaseRef.current = restored;
+          // refs를 동기적으로 미리 세팅 — isPlaying effect가 실행되기 전 interval/AppState가
+          // getCurrentElapsed()를 호출해도 올바른 값을 반환하도록 보장
+          sessionStartTsRef.current = Date.now();
+          isPlayingRef.current = true;
           setElapsed(restored);
           setIsPlaying(true);
         } else {
@@ -710,7 +754,9 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
     timerConfirmTypeRef.current = null;
     setTimerConfirmType(null);
     isTimerSheetClosingRef.current = true;
+    const myId = ++closeAnimIdRef.current;
     Animated.timing(timerSheetTranslateY, { toValue: timerSheetHeightRef.current, duration: 280, easing: Easing.in(Easing.cubic), useNativeDriver: true }).start(() => {
+      if (closeAnimIdRef.current !== myId) return; // 취소된 애니메이션 콜백 무시
       setIsTimerSheetVisible(false);
       isTimerSheetClosingRef.current = false;
     });
@@ -868,10 +914,17 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
     pendingNewBookRef.current = null;
     pendingNewStartPageRef.current = 0;
     if (!book) return;
-    setTimeout(() => {
+    setTimeout(async () => {
+      let totalPages = book.totalPages || 0;
+      if (!totalPages && book.isbn) {
+        try {
+          const detail = await fetchBookDetail(book.isbn);
+          totalPages = detail?.subInfo?.itemPage || 0;
+        } catch {}
+      }
       setSelectedBook(book);
       setTimerBook(book);
-      setTimerBookTotalPages(book.totalPages || 0);
+      setTimerBookTotalPages(totalPages);
       setReadingStartTime(new Date());
       setReadingStartPage(startPage);
       setTimeout(() => {
@@ -989,7 +1042,7 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
           readingStartTime: readingStartTime?.toISOString() ?? null,
           readingEndTime: readingEndTime?.toISOString() ?? null,
           sessionReadingDays,
-          selectedBookTotalPages,
+          selectedBookTotalPages: timerBookTotalPagesRef.current,
         })).catch(() => {});
       }
     }
@@ -1116,7 +1169,8 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
         </IconButton>
       </View>
 
-      <Modal visible={isTimerSheetVisible} transparent animationType="none" onRequestClose={closeTimerSheet}>
+      {/* Modal → View 오버레이: Modal VC가 dismiss 타이밍 문제로 touch를 먹는 현상 방지 */}
+      {isTimerSheetVisible && (
         <Pressable style={[styles.timerSheetOverlay, { paddingBottom: insets.bottom + Spacing.md }]} onPress={closeTimerSheet}>
           <Animated.View
             style={[styles.timerSheetShadow, { transform: [{ translateY: timerSheetTranslateY }, { scale: timerSheetScale }] }]}
@@ -1260,53 +1314,10 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
 
             </View>
           </Animated.View>
-        </Pressable>
-
-        {(() => {
-          const configs = {
-            stop: {
-              title: '독서를 그만할까요?',
-              description: '정지해도 이어서 읽을 수 있어요.',
-              secondaryText: '일시정지',
-              primaryText: '정지',
-              onSecondary: () => { setTimerConfirmType(null); handleTimerPause(); showTimerToast('기록을 일시 정지할게요.'); },
-              onPrimary: () => { setTimerConfirmType(null); handleTimerSheetStop(); },
-            },
-            delete: {
-              title: '기록을 삭제할까요?',
-              description: '기록은 저장되지 않으며 복구하실 수 없습니다.',
-              secondaryText: '취소',
-              primaryText: '삭제',
-              onSecondary: () => setTimerConfirmType(null),
-              onPrimary: () => { setTimerConfirmType(null); handleTimerReset(); },
-            },
-            complete: {
-              title: '완독 할까요?',
-              description: '지금까지의 기록은 저장돼요',
-              secondaryText: '취소',
-              primaryText: '완독',
-              onSecondary: () => setTimerConfirmType(null),
-              onPrimary: () => { setTimerConfirmType(null); handleTimerComplete(); },
-            },
-          };
-          const c = timerConfirmType ? configs[timerConfirmType] : null;
-          return (
-            <ModalPopup
-              inline
-              visible={timerConfirmType !== null}
-              title={c?.title}
-              description={c?.description}
-              primaryButtonText={c?.primaryText}
-              secondaryButtonText={c?.secondaryText}
-              onSecondaryPress={c?.onSecondary}
-              onClose={() => setTimerConfirmType(null)}
-              onPrimaryPress={c?.onPrimary}
-            />
-          );
-        })()}
 
         <Toast visible={timerToast.visible} message={timerToast.message} requestId={timerToast.requestId} />
-      </Modal>
+        </Pressable>
+      )}
 
       <Modal visible={isResultModalVisible} animationType="slide" onRequestClose={closeResultModal} onDismiss={handleResultModalDismiss}>
         <View style={styles.resultModalContainer}>
@@ -1628,7 +1639,7 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
               returnKeyType="done"
               error={
                 (endPageInput.length > 1 && endPageInput.startsWith('0')) ||
-                (selectedBookTotalPages > 0 && parseInt(endPageInput) > selectedBookTotalPages) ||
+                (timerBookTotalPages > 0 && parseInt(endPageInput) > timerBookTotalPages) ||
                 (endPageInput.trim() !== '' && parseInt(endPageInput) <= readingStartPage)
               }
               style={{ marginTop: Spacing.md }}
@@ -1900,6 +1911,48 @@ export default function BottomNavigation({ activeTab = 'home', onTabPress, curre
         </View>
       </Modal>
 
+      {(() => {
+        const timerConfirmConfigs = {
+          stop: {
+            title: '독서를 그만할까요?',
+            description: '정지해도 이어서 읽을 수 있어요.',
+            secondaryText: '일시정지',
+            primaryText: '정지',
+            onSecondary: () => { setTimerConfirmType(null); handleTimerPause(); showTimerToast('기록을 일시 정지할게요.'); },
+            onPrimary: () => { setTimerConfirmType(null); handleTimerSheetStop(); },
+          },
+          delete: {
+            title: '기록을 삭제할까요?',
+            description: '기록은 저장되지 않으며 복구하실 수 없습니다.',
+            secondaryText: '취소',
+            primaryText: '삭제',
+            onSecondary: () => setTimerConfirmType(null),
+            onPrimary: () => { setTimerConfirmType(null); handleTimerReset(); },
+          },
+          complete: {
+            title: '완독 할까요?',
+            description: '지금까지의 기록은 저장돼요',
+            secondaryText: '취소',
+            primaryText: '완독',
+            onSecondary: () => setTimerConfirmType(null),
+            onPrimary: () => { setTimerConfirmType(null); handleTimerComplete(); },
+          },
+        };
+        const c = timerConfirmType ? timerConfirmConfigs[timerConfirmType] : null;
+        return (
+          <ModalPopup
+            visible={timerConfirmType !== null}
+            title={c?.title}
+            description={c?.description}
+            primaryButtonText={c?.primaryText}
+            secondaryButtonText={c?.secondaryText}
+            onSecondaryPress={c?.onSecondary}
+            onClose={() => setTimerConfirmType(null)}
+            onPrimaryPress={c?.onPrimary}
+          />
+        );
+      })()}
+
       <ModalPopup
         visible={isConflictModalVisible}
         title="이미 독서 기록중입니다."
@@ -2079,22 +2132,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     overflow: 'hidden',
   },
-  resultPageEditRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: Spacing.sm,
-    paddingVertical: Spacing.xs,
-  },
-  resultPageEditText: {
-    ...Typography.body2Regular,
-    color: Colors.gray500,
-  },
-  resultPageEditBtn: {
-    ...Typography.body2Medium,
-    color: Colors.primary500,
-    textDecorationLine: 'underline',
-  },
   resultTabSection: {
     flexDirection: 'row',
     justifyContent: 'center',
@@ -2215,10 +2252,15 @@ const styles = StyleSheet.create({
     marginTop: Spacing.sm,
   },
   timerSheetOverlay: {
-    flex: 1,
+    position: 'absolute',
+    top: -9999,
+    bottom: 0,
+    left: 0,
+    right: 0,
     backgroundColor: 'transparent',
     justifyContent: 'flex-end',
     paddingHorizontal: Spacing.md,
+    zIndex: 999,
   },
   timerSheetShadow: {
     borderRadius: BorderRadius.xxl,

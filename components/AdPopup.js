@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal, View, Text, TouchableOpacity, StyleSheet, Platform, Animated, NativeModules } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Platform, Animated, ActivityIndicator, NativeModules } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const hasGoogleAds = !!NativeModules.RNGoogleMobileAdsModule;
@@ -15,6 +15,7 @@ const SKIP_KEY = 'adPopup_skipDate';
 
 export default function AdPopup({ visible, onClose }) {
   const [adMod, setAdMod] = React.useState(null);
+  const [adLoaded, setAdLoaded] = React.useState(false);
   const fadeAnim = React.useRef(new Animated.Value(0)).current;
 
   React.useEffect(() => {
@@ -24,9 +25,11 @@ export default function AdPopup({ visible, onClose }) {
       .catch(() => { onClose?.(); });
   }, []);
 
-  // visible이 false가 되면 opacity 리셋
   React.useEffect(() => {
-    if (!visible) fadeAnim.setValue(0);
+    if (!visible) {
+      setAdLoaded(false);
+      fadeAnim.setValue(0);
+    }
   }, [visible]);
 
   if (!hasGoogleAds || Platform.OS === 'web') return null;
@@ -34,7 +37,8 @@ export default function AdPopup({ visible, onClose }) {
   const { BannerAd, BannerAdSize } = adMod || {};
 
   const handleAdLoaded = () => {
-    Animated.timing(fadeAnim, { toValue: 1, duration: 250, useNativeDriver: true }).start();
+    setAdLoaded(true);
+    Animated.timing(fadeAnim, { toValue: 1, duration: 200, useNativeDriver: true }).start();
   };
 
   const handleSkipToday = async () => {
@@ -44,29 +48,30 @@ export default function AdPopup({ visible, onClose }) {
     onClose();
   };
 
+  if (!visible) return null;
+
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="none"
-      onRequestClose={onClose}
-      statusBarTranslucent
-    >
-      {/* 광고 로드 완료 후 페이드인 */}
-      <Animated.View style={[styles.overlay, { opacity: fadeAnim }]}>
+    // Modal 대신 View 오버레이 — Modal 스택 충돌 방지 (타이머시트 Modal과 동시 present 불가)
+    <View style={styles.root} pointerEvents="box-none">
+      <View style={styles.overlay}>
         <View style={styles.card}>
           <TouchableOpacity style={styles.closeBtn} onPress={onClose} hitSlop={{ top: 10, right: 10, bottom: 10, left: 10 }}>
             <Text style={styles.closeIcon}>✕</Text>
           </TouchableOpacity>
 
           <View style={styles.adArea}>
+            {!adLoaded && (
+              <ActivityIndicator size="small" color={Colors.gray300} />
+            )}
             {BannerAd && BannerAdSize && (
-              <BannerAd
-                unitId={UNIT_ID}
-                size={BannerAdSize.MEDIUM_RECTANGLE}
-                onAdLoaded={handleAdLoaded}
-                onAdFailedToLoad={onClose}
-              />
+              <Animated.View style={{ opacity: fadeAnim }}>
+                <BannerAd
+                  unitId={UNIT_ID}
+                  size={BannerAdSize.MEDIUM_RECTANGLE}
+                  onAdLoaded={handleAdLoaded}
+                  onAdFailedToLoad={onClose}
+                />
+              </Animated.View>
             )}
           </View>
 
@@ -74,12 +79,18 @@ export default function AdPopup({ visible, onClose }) {
             <Text style={styles.skipTxt}>오늘 하루 보지 않기</Text>
           </TouchableOpacity>
         </View>
-      </Animated.View>
-    </Modal>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  root: {
+    position: 'absolute',
+    top: 0, left: 0, right: 0, bottom: 0,
+    zIndex: 9999,
+    elevation: 9999,
+  },
   overlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.6)',

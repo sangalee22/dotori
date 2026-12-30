@@ -1,506 +1,443 @@
 /**
- * Aladin Open API Service
- * API 문서: http://www.aladin.co.kr/ttb/api/ItemList.aspx
+ * Book Service
+ * - 검색: Kakao Book Search API (https://dapi.kakao.com/v3/search/book)
+ * - 페이지 수 / 카테고리 (국내): 국립중앙도서관 ISBN 서지정보 API (https://www.nl.go.kr/seoji/SearchApi.do)
+ * - 페이지 수 / 카테고리 (외국): Google Books API (https://www.googleapis.com/books/v1/volumes)
+ * - 캐시: Firestore books/{isbn}
  */
 
-import { Platform } from 'react-native';
+import { db } from './firebase';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 
-const ALADIN_API_KEY = 'ttbsang_a0_01255001';
-const BASE_URL = 'http://aladin.co.kr/ttb/api';
+const KAKAO_API_KEY = process.env.EXPO_PUBLIC_KAKAO_API_KEY;
+const NL_API_KEY = process.env.EXPO_PUBLIC_NL_SEOJI_API_KEY;
+const GOOGLE_BOOKS_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_BOOKS_API_KEY;
+export const ENABLE_GOOGLE_BOOKS = true;
 
-const toHttpsCover = (url) => url?.replace(/^http:\/\//, 'https://') || null;
+const KAKAO_BASE_URL = 'https://dapi.kakao.com/v3/search/book';
+const NL_BASE_URL = 'https://www.nl.go.kr/seoji/SearchApi.do';
+const GOOGLE_BOOKS_URL = 'https://www.googleapis.com/books/v1/volumes';
+let googleBooksBlocked = false; // 429/네트워크 오류 시 해당 세션 전체 차단
 
-// 웹 환경에서는 CORS 우회를 위해 로컬 프록시 사용
-const USE_PROXY = Platform.OS === 'web';
-const PROXY_URL = 'http://localhost:8090/';
+// ─── 유틸 (외부에서 import하는 곳 있어서 유지) ──────────────────────────────
 
-/**
- * 알라딘 공식 카테고리 매핑
- * 참고: http://www.aladin.co.kr/shop/common/wbest.aspx
- *
- * 카테고리별 주간 베스트셀러를 조회하기 위한 CategoryId
- * QueryType=Bestseller와 함께 사용
- */
-const CATEGORY_MAP = {
-  '종합': 0,
-  '소설': 1,
-  '시': 50940,
-  '에세이': 51371,
-  '자기계발': 336,
-  '경제/경영': 170,
-  '인문': 656,
-  '건강/뷰티': 55890,
-};
-
-export const CATEGORY_LIST = [
-  { id: 0, name: '종합', label: '종합', subs: [] },
-  {
-    id: 1, name: '소설', label: '소설',
-    subs: [
-      { id: 1,      label: '전체' },
-      { id: 50917,  label: '한국소설' },
-      { id: 50918,  label: '일본소설' },
-      { id: 50919,  label: '영미소설' },
-      { id: 50920,  label: '스페인/중남미' },
-      { id: 50921,  label: '프랑스소설' },
-      { id: 50922,  label: '독일소설' },
-      { id: 50923,  label: '중국소설' },
-      { id: 52650,  label: '러시아소설' },
-      { id: 50925,  label: '세계의 소설' },
-      { id: 50926,  label: '추리/미스터리' },
-      { id: 50928,  label: '판타지/환상' },
-      { id: 50929,  label: '역사소설' },
-      { id: 50930,  label: 'SF소설' },
-      { id: 50931,  label: '호러/공포' },
-      { id: 50932,  label: '무협소설' },
-      { id: 50933,  label: '액션/스릴러' },
-      { id: 50935,  label: '로맨스소설' },
-      { id: 51252,  label: '여성문학' },
-    ],
-  },
-  { id: 50940, name: '시', label: '시', subs: [] },
-  { id: 51371, name: '에세이', label: '에세이', subs: [] },
-  {
-    id: 336, name: '자기계발', label: '자기계발',
-    subs: [
-      { id: 336,    label: '전체' },
-      { id: 70214,  label: '성공' },
-      { id: 70212,  label: '리더십' },
-      { id: 70211,  label: '행복론' },
-      { id: 2951,   label: '인간관계' },
-      { id: 70236,  label: '힐링' },
-      { id: 107822, label: '정리/심플라이프' },
-      { id: 70224,  label: '협상/설득/화술' },
-      { id: 70220,  label: '시간/정보관리' },
-      { id: 70223,  label: '창의적사고' },
-      { id: 2943,   label: '취업/진로' },
-      { id: 70241,  label: '20대 자기계발' },
-      { id: 70218,  label: '여성 자기계발' },
-      { id: 70219,  label: '중년 자기계발' },
-      { id: 70233,  label: '프레젠테이션' },
-      { id: 70228,  label: '기획/보고' },
-    ],
-  },
-  {
-    id: 170, name: '경제/경영', label: '경제/경영',
-    subs: [
-      { id: 170,    label: '전체' },
-      { id: 3057,   label: '경제학/경제일반' },
-      { id: 2172,   label: '기업 경영' },
-      { id: 2028,   label: '기업/경영자 스토리' },
-      { id: 261,    label: '마케팅/세일즈' },
-      { id: 197414, label: '트렌드/미래전망' },
-      { id: 172,    label: '재테크/투자' },
-      { id: 177,    label: '창업/취업/은퇴' },
-      { id: 3049,   label: 'CEO 능력계발' },
-    ],
-  },
-  {
-    id: 656, name: '인문', label: '인문',
-    subs: [
-      { id: 656, label: '인문학' },
-      { id: 74,  label: '역사' },
-      { id: 798, label: '사회과학' },
-      { id: 987, label: '과학' },
-    ],
-  },
-  {
-    id: 55890, name: '건강/뷰티', label: '건강/뷰티',
-    subs: [
-      { id: 55890, label: '전체' },
-      { id: 53521, label: '건강정보' },
-      { id: 53516, label: '건강운동' },
-      { id: 53514, label: '다이어트' },
-      { id: 53515, label: '헬스/피트니스' },
-      { id: 53518, label: '질병치료와 예방' },
-      { id: 53517, label: '정신건강' },
-      { id: 53520, label: '대체의학' },
-      { id: 53519, label: '한의학' },
-      { id: 53523, label: '수영/수상스포츠' },
-      { id: 53522, label: '걷기/육상스포츠' },
-      { id: 53529, label: '등산/캠핑' },
-    ],
-  },
-];
-
-/**
- * 저자명 정리 (목록 표시용)
- * - 괄호와 괄호 안 내용 제거: (지은이), (엮은이), (옮긴이) 등
- * - 쉼표로 구분된 여러 저자 중 첫 번째만 표시
- * @param {string} authorString - 원본 저자 문자열
- * @returns {string} 정리된 저자명
- */
-export function decodeHtml(str) {
+export function cleanBookText(str) {
   if (!str) return '';
   return str
-    .replace(/&amp;/g, '&')
+    .replace(/&#x([0-9a-fA-F]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
     .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<[^>]*>/g, '')
     .trim();
 }
 
+// 하위 호환 — BookDetail.js, BottomNavigation.js 등 기존 import 유지
+export const decodeHtml = cleanBookText;
+
 export function cleanAuthorName(authorString) {
   if (!authorString) return '';
-
-  // 쉼표로 구분된 첫 번째 저자만 추출
-  const firstAuthor = authorString.split(',')[0];
-
-  // 괄호와 괄호 안의 내용 제거
-  const cleanedAuthor = firstAuthor.replace(/\s*\([^)]*\)/g, '').trim();
-
-  return cleanedAuthor;
+  return authorString.split(',')[0].replace(/\s*\([^)]*\)/g, '').trim();
 }
 
-/**
- * 저자명 정리 (상세페이지 표시용)
- * - (지은이)는 완전히 제거
- * - (엮은이), (원작), (번역) 등은 각 저자와 매칭하여 반환
- * @param {string} authorString - 원본 저자 문자열 (예: "홍길동 (엮은이), 김철수 (원작)")
- * @returns {Array} [{ name: '저자명', role: '역할' }, ...]
- */
 export function formatAuthorForDetail(authorString) {
   if (!authorString) return [];
-
-  const authors = [];
-
-  // 쉼표로 구분된 각 저자 처리
-  const authorParts = authorString.split(',').map(part => part.trim());
-
-  authorParts.forEach(part => {
-    // 저자명과 역할 추출
-    const roleMatch = part.match(/\(([^)]+)\)/);
+  return authorString.split(',').map(part => {
+    const roleMatch = part.trim().match(/\(([^)]+)\)/);
     const name = part.replace(/\s*\([^)]*\)/g, '').trim();
-    const role = roleMatch ? roleMatch[1] : null;
-
-    // 지은이가 아닌 경우에만 역할 포함
-    if (role && role !== '지은이') {
-      authors.push({ name, role });
-    } else if (!role || role === '지은이') {
-      // 역할이 없거나 지은이인 경우 이름만
-      authors.push({ name, role: null });
-    }
+    const role = roleMatch?.[1];
+    return { name, role: role && role !== '지은이' ? role : null };
   });
-
-  return authors;
 }
 
-const EXCLUDED_CATEGORIES = [
-  '수험서', '자격증', '고등학교참고서', '달력', '기타',
-  '어린이', '외국어', '유아', '잡지', '전집', '중고전집',
-  '종교', '역학', '중학교참고서', '초등학교참고서',
-  '만화', '코믹', '대학교재', '전문서적',
+// ─── CATEGORY_LIST (WeeklyBestDetail 화면에서 import) ───────────────────────
+
+export const CATEGORY_LIST = [
+  { id: 0,     name: '종합',    label: '종합',    subs: [] },
+  { id: 1,     name: '문학',    label: '문학',    subs: [] },
+  { id: 336,   name: '자기계발', label: '자기계발', subs: [
+    { id: 336,  label: '전체' }, { id: 70214, label: '성공' },
+    { id: 70211, label: '행복론' }, { id: 2951, label: '인간관계' },
+    { id: 70236, label: '힐링' }, { id: 2943, label: '취업/진로' },
+  ]},
+  { id: 170,   name: '경제/경영', label: '경제/경영', subs: [
+    { id: 170, label: '전체' }, { id: 3057, label: '경제학/경제일반' },
+    { id: 2172, label: '기업 경영' }, { id: 261, label: '마케팅/세일즈' },
+    { id: 172, label: '재테크/투자' },
+  ]},
+  { id: 656,   name: '인문',    label: '인문',    subs: [
+    { id: 656, label: '인문학' }, { id: 74, label: '역사' },
+    { id: 798, label: '사회과학' }, { id: 987, label: '과학' },
+  ]},
+  { id: 55890, name: '건강/뷰티', label: '건강/뷰티', subs: [
+    { id: 55890, label: '전체' }, { id: 53521, label: '건강정보' },
+    { id: 53514, label: '다이어트' }, { id: 53517, label: '정신건강' },
+  ]},
 ];
 
-function isExcludedBook(book) {
-  const categoryName = book.categoryName || '';
-  return EXCLUDED_CATEGORIES.some(keyword => categoryName.includes(keyword));
+// ─── 내부 헬퍼 ──────────────────────────────────────────────────────────────
+
+function parseIsbn13(isbnString) {
+  if (!isbnString) return '';
+  const parts = isbnString.trim().split(/\s+/);
+  return parts.find(s => s.length === 13) || parts[0] || '';
 }
 
-/**
- * 베스트셀러 목록 조회
- * @param {string|number} category - 카테고리 이름 또는 CategoryId
- * @param {number} maxResults - 최대 결과 개수 (기본: 10)
- * @returns {Promise<Array>} 베스트셀러 목록
- */
-export async function fetchBestsellers(category = '종합', maxResults = 10) {
+function enlargeThumbnail(url) {
+  if (!url) return null;
+  return url.replace(/\/thumb\/R\d+x\d+[^/]*\//, '/thumb/R300x0.q85/');
+}
+
+function mapKakaoDoc(item) {
+  const cover = enlargeThumbnail(item.thumbnail);
+  return {
+    title: cleanBookText(item.title || ''),
+    author: cleanBookText(item.authors?.join(', ') || ''),
+    coverImage: cover,
+    cover,
+    isbn: parseIsbn13(item.isbn),
+    publisher: cleanBookText(item.publisher || ''),
+    pubDate: item.datetime ? item.datetime.substring(0, 10) : '',
+    description: cleanBookText(item.contents || ''),
+    priceStandard: item.price || 0,
+    priceSales: item.sale_price > 0 ? item.sale_price : (item.price || 0),
+    link: item.url || '',
+  };
+}
+
+async function kakaoRequest(query, target, size = 20) {
+  const params = new URLSearchParams({ query, size: String(Math.min(size, 50)) });
+  if (target) params.set('target', target);
+
+  const response = await fetch(`${KAKAO_BASE_URL}?${params}`, {
+    headers: { Authorization: `KakaoAK ${KAKAO_API_KEY}` },
+  });
+  if (!response.ok) throw new Error(`Kakao API 오류: ${response.status}`);
+  return response.json();
+}
+
+// NL EA_ADD_CODE → 앱 카테고리 매핑
+// 5자리: [1]=독자대상 [2]=발행형태 [3][4]=내용분류 [5]=무시
+// 반환값: 카테고리 문자열 | ''(분류 없음, 종합만) | null(노출 제외)
+function mapEaAddCodeToCategory(eaAddCode) {
+  if (!eaAddCode) return '';
+  const code = String(eaAddCode).trim();
+  if (code.length < 4) return '';
+
+  const d1 = code[0]; // 독자대상
+  const d2 = code[1]; // 발행형태
+  const cn = parseInt(code.slice(2, 4), 10); // 내용분류 두 자리
+
+  // 노출 제외: 아동(7), 학습참고서(5·6) / 전자출판물(5), 그림책·만화(7)
+  if ('567'.includes(d1)) return null;
+  if ('57'.includes(d2)) return null;
+
+  if (cn >= 80 && cn <= 89) return '문학';
+  if (cn === 19) return '자기계발';
+  if (cn === 32) return '경제/경영';
+  if (cn === 51 || cn === 59 || cn === 69) return '건강/뷰티';
+  if ((cn >= 10 && cn <= 18) ||
+      (cn >= 20 && cn <= 29) ||
+      (cn >= 30 && cn <= 39 && cn !== 32) ||
+      (cn >= 40 && cn <= 49) ||
+      (cn >= 90 && cn <= 99)) return '인문';
+
+  // 0x, 5x(51·59 제외), 6x(69 제외), 7x → 분류 없음(종합)
+  return '';
+}
+
+// 한국 ISBN 여부 (NL SEOJI DB는 국내 출판물만 보유)
+// ISBN13: 978-89-... 또는 979-11-...
+// ISBN10: 89-... (구포맷, 카카오가 ISBN13 없이 반환하는 경우)
+function isKoreanIsbn(isbn) {
+  const s = String(isbn).trim();
+  if (s.length === 13) return /^(97889|97911)/.test(s);
+  if (s.length === 10) return /^89/.test(s);
+  return false;
+}
+
+// Google Books API — NL에서 쪽수를 못 얻었을 때만 호출, ISBN 검증 필수
+
+async function getGoogleCache(isbn13) {
   try {
-    // categoryId 또는 category 이름으로 ID 찾기
-    const categoryId = typeof category === 'number'
-      ? category
-      : (CATEGORY_MAP[category] || 0);
+    const snap = await getDoc(doc(db, 'books', isbn13));
+    return snap.exists() ? snap.data().google ?? null : null;
+  } catch { return null; }
+}
 
+async function saveGoogleCache(isbn13, status, pageCount) {
+  try {
+    await setDoc(doc(db, 'books', isbn13), {
+      google: { status, pageCount: pageCount || 0, checked_at: new Date().toISOString() },
+    }, { merge: true });
+  } catch {}
+}
 
-    const params = new URLSearchParams({
-      ttbkey: ALADIN_API_KEY,
-      QueryType: 'Bestseller',
-      MaxResults: maxResults.toString(),
-      start: '1',
-      SearchTarget: 'Book',
-      output: 'JS', // JSON 형식
-      Version: '20131101',
-      CategoryId: categoryId.toString(),
-      Cover: 'Big', // 큰 이미지 (200px)
-    });
+// existingGoogleCache: getCachedBook() 결과가 이미 있으면 전달해 Firestore 이중 조회 방지
+async function fetchGoogleBooksPageCount(isbn13, existingGoogleCache) {
+  if (!ENABLE_GOOGLE_BOOKS || googleBooksBlocked) return null;
+  if (!GOOGLE_BOOKS_API_KEY) return null;
 
-    const apiUrl = `${BASE_URL}/ItemList.aspx?${params.toString()}`;
-    const url = USE_PROXY ? `${PROXY_URL}${encodeURIComponent(apiUrl)}` : apiUrl;
+  const gc = existingGoogleCache !== undefined
+    ? existingGoogleCache
+    : await getGoogleCache(isbn13);
 
-    const response = await fetch(url);
-
-    if (!response.ok) {
-      throw new Error(`API 요청 실패: ${response.status}`);
+  if (gc) {
+    if (gc.status === 'found') return gc.pageCount > 0 ? gc.pageCount : null;
+    if (gc.status === 'not_found') {
+      const expired = new Date(gc.checked_at) < new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      if (!expired) return null;
     }
-
-    const data = await response.json();
-
-    // API 응답 데이터를 앱에서 사용하는 형식으로 변환
-    if (data && data.item && Array.isArray(data.item)) {
-
-      // 제외할 카테고리 (검색과 동일)
-      const filteredBooks = data.item
-        .filter(book => !isExcludedBook(book))
-        .map((book, index) => ({
-          rank: index + 1,
-          title: book.title,
-          author: cleanAuthorName(book.author), // 저자명 정리 (목록용)
-          coverImage: toHttpsCover(book.cover),
-          isbn: book.isbn13 || book.isbn,
-          publisher: book.publisher,
-          pubDate: book.pubDate,
-          description: decodeHtml(book.description),
-          priceStandard: book.priceStandard,
-          priceSales: book.priceSales,
-          link: book.link,
-          categoryId: categoryId, // 디버깅용
-        }));
-
-      // 첫 번째 책 정보 로그
-      if (filteredBooks.length > 0) {
-      }
-
-      return filteredBooks;
-    }
-
-    return [];
-  } catch (error) {
-    throw error;
   }
-}
 
-/**
- * 기간별 베스트셀러 조회 (주간/월간/일간)
- * @param {'weekly'|'monthly'|'daily'} period
- * @param {number} maxResults
- */
-export async function fetchBestsellersByPeriod(period = 'weekly', category = '종합', maxResults = 20, start = 1) {
-  // Aladin API는 Bestseller(주간)만 지원 - 월간/일간은 동일 엔드포인트 사용
-  const queryType = 'Bestseller';
-  const categoryId = typeof category === 'number' ? category : (CATEGORY_MAP[category] ?? 0);
   try {
-    const params = new URLSearchParams({
-      ttbkey: ALADIN_API_KEY,
-      QueryType: queryType,
-      MaxResults: maxResults.toString(),
-      start: start.toString(),
-      SearchTarget: 'Book',
-      output: 'JS',
-      Version: '20131101',
-      CategoryId: categoryId.toString(),
-      Cover: 'Big',
-    });
-    const apiUrl = `${BASE_URL}/ItemList.aspx?${params.toString()}`;
-    const url = USE_PROXY ? `${PROXY_URL}${encodeURIComponent(apiUrl)}` : apiUrl;
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`API 요청 실패: ${response.status}`);
-    const data = await response.json();
-    if (data && data.item && Array.isArray(data.item)) {
-      return data.item
-        .filter(book => !isExcludedBook(book))
-        .map((book, index) => ({
-        rank: start + index,
-        title: book.title,
-        author: cleanAuthorName(book.author),
-        coverImage: book.cover,
-        isbn: book.isbn13 || book.isbn,
-        publisher: book.publisher,
-        pubDate: book.pubDate,
-        description: decodeHtml(book.description),
-      }));
-    }
-    return [];
-  } catch (error) {
-    return [];
-  }
-}
+    const url = `${GOOGLE_BOOKS_URL}?q=isbn:${isbn13}&printType=books&maxResults=1&key=${GOOGLE_BOOKS_API_KEY}`;
+    const res = await fetch(url);
+    if (res.status === 429) { googleBooksBlocked = true; return null; }
+    if (!res.ok) return null;
 
-/**
- * 특정 도서 상세 정보 조회
- * @param {string} itemId - 도서 ISBN 또는 ItemId
- * @returns {Promise<Object>} 도서 상세 정보
- */
-export async function fetchBookDetail(itemId) {
-  try {
-    const params = new URLSearchParams({
-      ttbkey: ALADIN_API_KEY,
-      itemIdType: 'ISBN13',
-      ItemId: itemId,
-      output: 'JS',
-      Version: '20131101',
-      OptResult: 'ebookList,usedList,reviewList',
-      Cover: 'Big',
-    });
+    const data = await res.json();
+    const info = data.items?.[0]?.volumeInfo;
+    if (!info) { saveGoogleCache(isbn13, 'not_found', 0); return null; }
 
-    const apiUrl = `${BASE_URL}/ItemLookUp.aspx?${params.toString()}`;
-    const url = USE_PROXY ? `${PROXY_URL}${encodeURIComponent(apiUrl)}` : apiUrl;
-
-    const response = await fetch(url);
-
-    if (!response.ok) {
-      throw new Error(`API 요청 실패: ${response.status}`);
+    const identifiers = info.industryIdentifiers ?? [];
+    if (!identifiers.some(id => id.identifier === isbn13)) {
+      if (__DEV__) console.log('[Google Books] ISBN mismatch — discarded', isbn13, identifiers);
+      return null;
     }
 
-    const data = await response.json();
+    if (__DEV__) console.log('[Google Books]', isbn13, 'categories:', info.categories, 'language:', info.language);
 
-    if (data && data.item && data.item.length > 0) {
-      const item = data.item[0];
-      item.title = decodeHtml(item.title);
-      item.subTitle = decodeHtml(item.subTitle);
-      item.description = decodeHtml(item.description);
-      return item;
-    }
+    const pageCount = info.pageCount;
+    if (!pageCount) { saveGoogleCache(isbn13, 'not_found', 0); return null; }
 
+    saveGoogleCache(isbn13, 'found', pageCount);
+    return pageCount;
+  } catch {
     return null;
-  } catch (error) {
-    throw error;
   }
 }
 
-/**
- * 신간 목록 조회
- * @param {string|number} category - 카테고리 이름 또는 CategoryId
- * @param {number} maxResults - 최대 결과 개수 (기본: 10)
- * @returns {Promise<Array>} 신간 목록
- */
-export async function fetchNewBooks(category = '종합', maxResults = 10) {
+// 국립중앙도서관 ISBN 서지정보 API (seoji) — PAGE·KDC·책소개 제공
+async function fetchNLBookInfo(isbn) {
+  const devNull = (skip_reason, extra = {}) =>
+    __DEV__ ? { totalPages: 0, category: '', description: '', _nlDebug: { totalCount: null, ea_add_code: null, ea_add_code_mapped: null, ebook_yn: null, skip_reason, ...extra } } : null;
+
+  if (!NL_API_KEY) return devNull('no_api_key');
   try {
-    // categoryId 또는 category 이름으로 ID 찾기
-    const categoryId = typeof category === 'number'
-      ? category
-      : (CATEGORY_MAP[category] || 0);
-
-
     const params = new URLSearchParams({
-      ttbkey: ALADIN_API_KEY,
-      QueryType: 'ItemNewAll',
-      MaxResults: '50', // 필터링 후 충분한 결과를 위해 많이 요청
-      start: '1',
-      SearchTarget: 'Book',
-      output: 'JS',
-      Version: '20131101',
-      CategoryId: categoryId.toString(),
-      Cover: 'Big',
+      cert_key: NL_API_KEY,
+      result_style: 'json',
+      page_no: '1',
+      page_size: '5',
+      isbn,
     });
-
-    const apiUrl = `${BASE_URL}/ItemList.aspx?${params.toString()}`;
-    const url = USE_PROXY ? `${PROXY_URL}${encodeURIComponent(apiUrl)}` : apiUrl;
-
-    const response = await fetch(url);
-
-    if (!response.ok) {
-      throw new Error(`API 요청 실패: ${response.status}`);
-    }
-
+    const response = await fetch(`${NL_BASE_URL}?${params}`);
+    if (!response.ok) return devNull('api_error_' + response.status);
     const data = await response.json();
+    if (!data.docs?.length) return devNull('no_record', { totalCount: data.TOTAL_COUNT });
 
-    if (data && data.item && Array.isArray(data.item)) {
-
-      // 신간은 소설/시/희곡/에세이만 포함
-      const includedCategories = ['소설', '시', '희곡', '에세이'];
-
-      const extraExcluded = ['라이트 노벨', '라이트노벨', '큰글자도서', '큰 글자 도서', '큰글자'];
-      const seenPublishers = new Set();
-
-      const filteredBooks = data.item
-        .filter((book) => {
-          const categoryName = book.categoryName || '';
-          const isIncluded = includedCategories.some(k => categoryName.includes(k));
-          const isExcluded = isExcludedBook(book) || extraExcluded.some(k => categoryName.includes(k));
-          const result = isIncluded && !isExcluded;
-          if (result) {
-            const publisher = book.publisher || '';
-            if (seenPublishers.has(publisher)) return false;
-            seenPublishers.add(publisher);
-          }
-          return result;
-        })
-        .slice(0, maxResults) // 원래 요청한 개수만 반환
-        .map((book, index) => ({
-          rank: index + 1,
-          title: book.title,
-          author: cleanAuthorName(book.author),
-          coverImage: toHttpsCover(book.cover),
-          isbn: book.isbn13 || book.isbn,
-          publisher: book.publisher,
-          pubDate: book.pubDate,
-          description: decodeHtml(book.description),
-          priceStandard: book.priceStandard,
-          priceSales: book.priceSales,
-          link: book.link,
-          categoryId: categoryId,
-        }));
-
-      if (filteredBooks.length > 0) {
-      }
-
-      return filteredBooks;
+    // 1. 원본 필드 로그 (디버깅용)
+    if (__DEV__) {
+      data.docs.forEach((d, i) => {
+        console.log(`[NL raw #${i}]`, {
+          EA_ISBN: d.EA_ISBN, SET_ISBN: d.SET_ISBN,
+          EA_ADD_CODE: d.EA_ADD_CODE, SET_ADD_CODE: d.SET_ADD_CODE,
+          TITLE: d.TITLE, FORM: d.FORM,
+          EBOOK_YN: d.EBOOK_YN, DEPOSIT_YN: d.DEPOSIT_YN,
+        });
+      });
     }
 
-    return [];
-  } catch (error) {
-    throw error;
+    // 2. ISBN 정규화 헬퍼 — 숫자 이외 문자 제거
+    const normalizeIsbn = s => String(s || '').replace(/[^0-9]/g, '');
+    const normTarget = normalizeIsbn(isbn);
+
+    // 3. 매칭: EA_ISBN 일치 우선, 없으면 SET_ISBN으로 폴백
+    const scored = data.docs.map(d => {
+      const eaNorm = normalizeIsbn(d.EA_ISBN);
+      const setNorm = normalizeIsbn(d.SET_ISBN);
+      if (eaNorm && eaNorm === normTarget) return { d, matchType: 'ea_isbn' };
+      if (!d.EA_ISBN?.trim() && setNorm && setNorm === normTarget) return { d, matchType: 'set_isbn' };
+      return null;
+    }).filter(Boolean);
+
+    if (!scored.length) return devNull('no_exact_isbn_match', { totalCount: data.TOTAL_COUNT });
+
+    // EBOOK_YN='N' 우선, 같으면 UPDATE_DATE 최신 순
+    scored.sort((a, b) => {
+      const ebookDiff = (a.d.EBOOK_YN === 'N' ? 0 : 1) - (b.d.EBOOK_YN === 'N' ? 0 : 1);
+      if (ebookDiff !== 0) return ebookDiff;
+      return String(b.d.UPDATE_DATE || '').localeCompare(String(a.d.UPDATE_DATE || ''));
+    });
+    const { d: item, matchType } = scored[0];
+
+    // PAGE: "352" 또는 "352 p." 형태 → 숫자만 추출
+    const pageMatch = String(item.PAGE || '').match(/(\d+)/);
+    const totalPages = pageMatch ? parseInt(pageMatch[1], 10) : 0;
+
+    // 4. 분류 코드: EA_ADD_CODE 우선, 없으면 SET_ADD_CODE
+    const addCode = item.EA_ADD_CODE?.trim() || item.SET_ADD_CODE?.trim() || '';
+    const rawCategory = mapEaAddCodeToCategory(addCode);
+    const category = rawCategory ?? '';
+
+    const description = cleanBookText(item.BOOK_INTRODUCTION || item.BOOK_SUMMARY || '');
+
+    return {
+      totalPages,
+      category,
+      description,
+      ...(__DEV__ && { _nlDebug: { totalCount: data.TOTAL_COUNT, ea_add_code: item.EA_ADD_CODE, set_add_code: item.SET_ADD_CODE, add_code_used: addCode, ea_add_code_mapped: rawCategory, ebook_yn: item.EBOOK_YN, nl_match_type: matchType, skip_reason: null } }),
+    };
+  } catch (e) {
+    return devNull('exception', { error: e?.message });
   }
 }
 
-/**
- * 도서 검색
- * @param {string} query - 검색어
- * @param {string} queryType - 검색 타입 ('Keyword', 'Title', 'Author', 'Publisher')
- * @param {number} maxResults - 최대 결과 개수
- * @returns {Promise<Array>} 검색 결과
- */
+// ─── Firestore 캐시 (books/{isbn}) ──────────────────────────────────────────
+
+async function getCachedBook(isbn) {
+  try {
+    const snap = await getDoc(doc(db, 'books', isbn));
+    return snap.exists() ? snap.data() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function cacheBook(book) {
+  try {
+    const data = {
+      title: book.title,
+      author: book.author,
+      coverUrl: book.cover || book.coverImage || null,
+      publisher: book.publisher || null,
+      pubDate: book.pubDate || null,
+      description: book.description || '',
+      totalPages: book.totalPages || 0,
+      category: book.category || '',
+      cachedAt: serverTimestamp(),
+    };
+    if (book.pages_source) data.pages_source = book.pages_source;
+    await setDoc(doc(db, 'books', book.isbn), data);
+  } catch {}
+}
+
+// ─── 공개 API ───────────────────────────────────────────────────────────────
+
+const QUERY_TYPE_MAP = { Title: 'title', Author: 'person', Publisher: 'publisher' };
+
+// 제목에 이 단어가 포함되면 검색 결과에서 제외
+const EXCLUDED_TITLE_KEYWORDS = ['코믹스', '웹툰', '학습만화', '그림동화', '세트', '전집'];
+
+function isExcludedKakaoDoc(doc) {
+  const title = doc.title || '';
+  return EXCLUDED_TITLE_KEYWORDS.some(k => title.includes(k));
+}
+
 export async function searchBooks(query, queryType = 'Keyword', maxResults = 20) {
-  try {
-    const params = new URLSearchParams({
-      ttbkey: ALADIN_API_KEY,
-      Query: query,
-      QueryType: queryType,
-      MaxResults: (maxResults * 2).toString(), // 필터링 후 충분한 결과를 위해 2배 요청
-      start: '1',
-      SearchTarget: 'Book',
-      output: 'JS',
-      Version: '20131101',
-      Cover: 'Big',
-    });
-
-    const apiUrl = `${BASE_URL}/ItemSearch.aspx?${params.toString()}`;
-    const url = USE_PROXY ? `${PROXY_URL}${encodeURIComponent(apiUrl)}` : apiUrl;
-
-    const response = await fetch(url);
-
-    if (!response.ok) {
-      throw new Error(`API 요청 실패: ${response.status}`);
-    }
-
-    const data = await response.json();
-
-    if (data && data.item && Array.isArray(data.item)) {
-      // 제외할 카테고리 (1-depth 기준)
-      const filteredBooks = data.item
-        .filter(book => !isExcludedBook(book))
-        .slice(0, maxResults) // 원래 요청한 개수만 반환
-        .map((book) => ({
-          title: book.title,
-          author: cleanAuthorName(book.author), // 저자명 정리 (목록용)
-          coverImage: toHttpsCover(book.cover),
-          isbn: book.isbn13 || book.isbn,
-          publisher: book.publisher,
-          pubDate: book.pubDate,
-          description: decodeHtml(book.description),
-          priceStandard: book.priceStandard,
-          priceSales: book.priceSales,
-          link: book.link,
-        }));
-      
-      return filteredBooks;
-    }
-
-    return [];
-  } catch (error) {
-    throw error;
-  }
+  const target = QUERY_TYPE_MAP[queryType] || null;
+  // 필터링 후 maxResults개를 채우기 위해 여유분 요청
+  const data = await kakaoRequest(query, target, Math.min(maxResults * 2, 50));
+  return (data.documents || [])
+    .filter(doc => !isExcludedKakaoDoc(doc))
+    .slice(0, maxResults)
+    .map(mapKakaoDoc);
 }
+
+export async function fetchBookDetail(isbn) {
+  if (!isbn) return null;
+
+  // 1. 캐시 확인
+  const cached = await getCachedBook(isbn);
+  if (cached) {
+    let totalPages = cached.totalPages || 0;
+    if (!totalPages) {
+      // 캐시에 쪽수 없음 → Google Books 시도 (google 캐시 필드 전달해 이중 조회 방지)
+      const googlePages = await fetchGoogleBooksPageCount(isbn, cached.google ?? null);
+      if (googlePages) {
+        totalPages = googlePages;
+        setDoc(doc(db, 'books', isbn), { totalPages, pages_source: 'google' }, { merge: true }).catch(() => {});
+      }
+    }
+    return {
+      title: cleanBookText(cached.title),
+      author: cleanBookText(cached.author),
+      cover: cached.coverUrl,
+      coverImage: cached.coverUrl,
+      isbn,
+      publisher: cleanBookText(cached.publisher || ''),
+      pubDate: cached.pubDate || '',
+      description: cleanBookText(cached.description || ''),
+      subTitle: '',
+      categoryName: cached.category || '',
+      subInfo: { itemPage: totalPages },
+    };
+  }
+
+  // 2. Kakao + 보조정보(한국 ISBN→NL 우선, 없으면 Google Books 폴백 / 외국 ISBN→Google Books)
+  const isKorean = isKoreanIsbn(isbn);
+  const [kakaoData, nlInfo] = await Promise.all([
+    kakaoRequest(isbn, 'isbn', 1).catch(() => null),
+    isKorean ? fetchNLBookInfo(isbn) : null,
+  ]);
+
+  const kakaoBook = kakaoData?.documents?.[0]
+    ? mapKakaoDoc(kakaoData.documents[0])
+    : { title: '', author: '', cover: null, coverImage: null, isbn, publisher: '', pubDate: '' };
+
+  const nlPages = nlInfo?.totalPages || 0;
+  const category = nlInfo?.category || '';
+  const description = nlInfo?.description || kakaoBook.description || '';
+
+  // NL에서 쪽수가 없을 때(한국 ISBN) 또는 NL을 호출하지 않은 책(외국 ISBN)도 쪽수가 없으면 Google Books 호출
+  let totalPages = nlPages;
+  let pages_source = null;
+  if (!totalPages) {
+    const googlePages = await fetchGoogleBooksPageCount(isbn);
+    if (googlePages) {
+      totalPages = googlePages;
+      pages_source = 'google';
+    }
+  }
+
+  if (__DEV__ && !category) {
+    const nlDebug = nlInfo?._nlDebug;
+    console.log('[카테고리 없음]', {
+      kakao_isbn_raw: kakaoData?.documents?.[0]?.isbn ?? '(카카오 결과 없음)',
+      isbn13: isbn,
+      is_korean_isbn: isKorean,
+      nl_total_count: nlDebug?.totalCount ?? (isKorean ? '(NL 호출했으나 _nlDebug 없음)' : '(NL 미호출-외국ISBN)'),
+      nl_skip_reason: nlDebug?.skip_reason ?? (isKorean ? null : 'not_korean_isbn'),
+      ea_add_code: nlDebug?.ea_add_code ?? null,
+      set_add_code: nlDebug?.set_add_code ?? null,
+      ebook_yn: nlDebug?.ebook_yn ?? null,
+      category_result: category || '(없음)',
+    });
+  }
+
+  const book = {
+    ...kakaoBook,
+    description,
+    subTitle: '',
+    categoryName: category,
+    subInfo: { itemPage: totalPages },
+  };
+
+  // 3. 백그라운드 캐시 저장 (await 없이)
+  cacheBook({ ...kakaoBook, description, totalPages, category, ...(pages_source && { pages_source }) });
+
+  return book;
+}
+
+// 카카오·NL API 모두 베스트셀러/신간 미지원 → 빈 배열
+export async function fetchBestsellers() { return []; }
+export async function fetchBestsellersByPeriod() { return []; }
+export async function fetchNewBooks() { return []; }

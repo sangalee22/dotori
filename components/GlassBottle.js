@@ -1,5 +1,5 @@
-import React, { useRef, useEffect, useState, useMemo } from 'react';
-import { View, Text, Image, Animated, StyleSheet, PanResponder, Pressable, Modal, TouchableOpacity } from 'react-native';
+import React, { useRef, useEffect, useState, useMemo, useCallback } from 'react';
+import { View, Text, Image, Animated, StyleSheet, PanResponder, Pressable, Modal, TouchableOpacity, AppState } from 'react-native';
 import { BlurView } from 'expo-blur';
 import Svg, { Path } from 'react-native-svg';
 import { ShapeYellow, ShapePurple } from './shapes';
@@ -34,8 +34,6 @@ const NECK_R    = 90;
 // img: PNG 에셋 / Comp: SVG 컴포넌트
 export const CATEGORY_SHAPE_MAP = {
   1:      { Comp: ShapePurple },
-  50940:  { img: require('../assets/shapes/shapes_green_glass.png'), size: 26 },
-  51371:  { img: require('../assets/shapes/shapes_mint_glass.png'),  size: 26 },
   336:    { Comp: ShapeYellow },
   170:    { img: require('../assets/shapes/shapes_red_glass.png'),   size: 26 },
   656:    { img: require('../assets/shapes/shapes_moon_glass.png'),  size: 26 },
@@ -53,13 +51,11 @@ export function getCategoryIdFromName(categoryName) {
   // '>' 기준 마지막 세그먼트 = 가장 구체적인 분류명
   const leaf = categoryName.split('>').pop().trim();
   const c = (s) => leaf.includes(s);
-  if (c('에세이') || c('수필')) return 51371;
   if (c('자기계발')) return 336;
   if (c('경제') || c('경영')) return 170;
   if (c('인문') || c('역사')) return 656;
   if (c('건강') || c('뷰티')) return 55890;
-  if (c('소설')) return 1;
-  if (c('시')) return 50940;
+  if (c('문학') || c('소설') || c('시') || c('에세이') || c('수필')) return 1;
   return null;
 }
 
@@ -80,9 +76,7 @@ function DropdownItem({ label, selected, onPress }) {
 }
 
 const CATEGORY_NAMES = {
-  1:     '소설',
-  50940: '시',
-  51371: '에세이',
+  1:     '문학',
   336:   '자기계발',
   170:   '경제·경영',
   656:   '인문·역사',
@@ -224,34 +218,21 @@ export default function GlassBottle({ completedBooks = [], scrollViewRef }) {
   const dragOff = useRef({ x: 0, y: 0 });
   const prevAccel = useRef({ x: 0, y: 0 });
 
-  // ─── 가속도계 (흔들기) — expo-sensors는 네이티브 빌드에서만 활성화
-  useEffect(() => {
-    const { requireOptionalNativeModule } = require('expo-modules-core');
-    if (!requireOptionalNativeModule('ExponentAccelerometer')) return;
-    let sub;
-    try {
-      const Accelerometer = require('expo-sensors/build/Accelerometer').default;
-      Accelerometer.setUpdateInterval(33);
-      sub = Accelerometer.addListener(({ x, y }) => {
-        const dx = x - prevAccel.current.x;
-        const dy = y - prevAccel.current.y;
-        prevAccel.current = { x, y };
-        if (Math.abs(dx) > 0.08 || Math.abs(dy) > 0.08) {
-          bodies.forEach(b => {
-            b.vx += dx * 4;
-            b.vy -= dy * 4;
-            b.sleeping = false;
-          });
-        }
-      });
-    } catch {}
-    return () => sub?.remove();
-  }, []);
+  // ─── 물리 루프 ref (AppState에서 제어) ─────────────────────
+  const physicsTickRef = useRef(null);
+  const accelSubRef = useRef(null);
 
-  // ─── 물리 루프 ──────────────────────────────────────────────
-  useEffect(() => {
-    const tick = setInterval(() => {
+  const startPhysics = useCallback(() => {
+    if (physicsTickRef.current) return;
+    physicsTickRef.current = setInterval(() => {
       const n = SHAPES.length;
+
+      // 모든 활성 도형이 sleeping이면 연산 없음
+      let hasAwake = false;
+      for (let i = 0; i < n; i++) {
+        if (activeSetRef.current.has(i) && !bodies[i].sleeping) { hasAwake = true; break; }
+      }
+      if (!hasAwake) return;
 
       // ── 적분 (수면 중인 body, 비활성 body 스킵) ──
       for (let i = 0; i < n; i++) {
@@ -365,9 +346,77 @@ export default function GlassBottle({ completedBooks = [], scrollViewRef }) {
         anim[i].angle.setValue(b.angle);
       }
     }, 16);
+  }, [bodies, anim, SHAPES]);
 
-    return () => clearInterval(tick);
+  const stopPhysics = useCallback(() => {
+    clearInterval(physicsTickRef.current);
+    physicsTickRef.current = null;
   }, []);
+
+  const startAccel = useCallback(() => {
+    if (accelSubRef.current) return;
+    const { requireOptionalNativeModule } = require('expo-modules-core');
+    if (!requireOptionalNativeModule('ExponentAccelerometer')) return;
+    try {
+      const Accelerometer = require('expo-sensors/build/Accelerometer').default;
+      Accelerometer.setUpdateInterval(33);
+      // 포그라운드 복귀 직후 기기 pickup 모션이 큰 delta를 발생시켜 모든 도형을 깨우는 것을 막기 위해
+      // 첫 5프레임(~165ms)은 baseline 갱신만 하고 도형을 깨우지 않음
+      let warmup = 5;
+      accelSubRef.current = Accelerometer.addListener(({ x, y }) => {
+        if (warmup > 0) {
+          warmup--;
+          prevAccel.current = { x, y };
+          return;
+        }
+        const dx = x - prevAccel.current.x;
+        const dy = y - prevAccel.current.y;
+        prevAccel.current = { x, y };
+        if (Math.abs(dx) > 0.08 || Math.abs(dy) > 0.08) {
+          bodies.forEach((b, idx) => {
+            if (!activeSetRef.current.has(idx)) return;
+            b.vx += dx * 4;
+            b.vy -= dy * 4;
+            b.sleeping = false;
+          });
+        }
+      });
+    } catch {}
+  }, [bodies]);
+
+  const stopAccel = useCallback(() => {
+    accelSubRef.current?.remove();
+    accelSubRef.current = null;
+  }, []);
+
+  // 마운트 시 시작, 백그라운드/포그라운드에서 제어
+  useEffect(() => {
+    startPhysics();
+    startAccel();
+    return () => {
+      stopPhysics();
+      stopAccel();
+    };
+  }, [startPhysics, startAccel, stopPhysics, stopAccel]);
+
+  // 백그라운드 진입 시 물리 루프 + 가속도계 중단 → 포그라운드 복귀 시 재개
+  // 중단 없이 두면 60fps setValue 콜이 메인 스레드를 overwhelm → touch freeze 유발
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'background' || next === 'inactive') {
+        stopPhysics();
+        stopAccel();
+        if (dropdownActiveRef.current) {
+          dropdownActiveRef.current = false;
+          setDropdownVisible(false);
+        }
+      } else if (next === 'active') {
+        startPhysics();
+        startAccel();
+      }
+    });
+    return () => sub.remove();
+  }, [startPhysics, stopPhysics, startAccel, stopAccel]);
 
   // ─── 터치 드래그 ────────────────────────────────────────────
   const panResponder = useRef(
@@ -406,8 +455,8 @@ export default function GlassBottle({ completedBooks = [], scrollViewRef }) {
         }
         bodies[i].x = nx;
         bodies[i].y = ny;
-        anim[i].x.setValue(nx - SHAPE_SIZE / 2);
-        anim[i].y.setValue(ny - SHAPE_SIZE / 2);
+        anim[i].x.setValue(nx - bodies[i].size / 2);
+        anim[i].y.setValue(ny - bodies[i].size / 2);
       },
       onPanResponderRelease: (_, g) => {
         scrollViewRef?.current?.setNativeProps({ scrollEnabled: true });

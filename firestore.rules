@@ -96,6 +96,13 @@ service cloud.firestore {
       allow read, update, delete: if false;
     }
 
+    // ─── books (API 캐시) ─────────────────────────────────────────────────────
+    match /books/{isbn} {
+      // 로그인한 유저라면 누구나 읽기/쓰기 가능 (공용 캐시)
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null;
+    }
+
     // ─── blocks ──────────────────────────────────────────────────────────────
     match /blocks/{docId} {
       allow create: if request.auth != null

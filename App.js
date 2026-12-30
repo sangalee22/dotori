@@ -1,7 +1,7 @@
 import React from 'react';
 import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View, ScrollView, Image, useWindowDimensions, TouchableOpacity, ActivityIndicator, Platform, Keyboard, Animated, Modal, Pressable, AppState } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, Image, useWindowDimensions, TouchableOpacity, ActivityIndicator, Platform, Keyboard, Animated, AppState } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { BlurView } from 'expo-blur';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -9,12 +9,8 @@ import { ToastProvider } from './contexts/ToastContext';
 import MainHeader from './components/MainHeader';
 import Button from './components/Button';
 import BestReviewCard from './components/BestReviewCard';
-import ArrowRightIcon from './components/ArrowRightIcon';
 import SectionTitle from './components/SectionTitle';
-import MoreButton from './components/MoreButton';
-import TabElement from './components/TabElement';
 import BestBook from './components/BestBook';
-import NewBookCard from './components/NewBookCard';
 import Navigator from './components/Navigator';
 import BottomNavigation from './components/BottomNavigation';
 import PlayIcon from './components/PlayIcon';
@@ -25,7 +21,6 @@ import LoginScreen from './screens/LoginScreen';
 import NicknameInputScreen from './screens/NicknameInputScreen';
 import TermsAgreementScreen from './screens/TermsAgreementScreen';
 import OnboardingScreen from './screens/OnboardingScreen';
-import WeeklyBestDetail from './screens/WeeklyBestDetail';
 import DotoriRoomListScreen from './screens/DotoriRoomListScreen';
 import DotoriRoomScreen from './screens/DotoriRoomScreen';
 import CreateReadingRoom from './screens/CreateReadingRoom';
@@ -38,13 +33,12 @@ import GlassBottle from './components/GlassBottle';
 import NowLeadNull from './components/NowLeadNull';
 import GyroBookCover from './components/GyroBookCover';
 import TextField from './components/TextField';
-import PopupHeader from './components/PopupHeader';
 import AdPopup from './components/AdPopup';
 import ProfileEditScreen from './components/ProfileEditScreen';
 import BookCompleteModal from './components/BookCompleteModal';
 import { registerUser, logout as firebaseLogout, withdrawUser, onAuthChange } from './services/auth';
 import { logScreen, logEvent, logLogin, logSignUp } from './services/analytics';
-import useAppOpenAd from './hooks/useAppOpenAd';
+import useAppOpenAd, { setAdTimerActive } from './hooks/useAppOpenAd';
 import { getUser, getUserBooks, getReadingRecords, addReadingRecord, deleteReadingRecord, updateReadingRecord, getReviews, addReview, updateReview, deleteReview, toggleReviewLike, setUserBook, removeUserBook, updateReviewsBookInfo, getBookReaderCount, getBlockedUserIds, blockUser } from './services/firestore';
 import { storage, auth } from './services/firebase';
 import { ref, uploadBytes, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
@@ -60,8 +54,6 @@ if (Platform.OS === 'web') {
   require('./styles/fonts.css');
 }
 
-// Book cover images
-const bookCoverMower = require('./assets/book-cover-mower.png');
 const nowReadingNull = require('./assets/img_nowreding-null.png');
 
 export default function App() {
@@ -141,6 +133,18 @@ export default function App() {
     lastScrollY.current = 0;
     Animated.timing(logoHeightAnim, { toValue: 60, duration: 200, useNativeDriver: false }).start();
   }, [activeBottomTab]);
+
+  // App.js Modal들도 백그라운드 진입 시 닫기 — foreground 복귀 시 VC 재표시 충돌(touch freeze) 방지
+  React.useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'background' && next !== 'inactive') return;
+      setHomeStartReadingBook(null);
+      setHomeStartCompleteConfirm(false);
+      setCompletedBookEvent(null);
+      setShowMySettings(false);
+    });
+    return () => sub.remove();
+  }, []);
 
   const handleOpenProfileEdit = () => {
     profileEditSlide.setValue(windowWidth);
@@ -1068,7 +1072,7 @@ export default function App() {
       setIsLoadingNewBooks(true);
 
       try {
-        const books = await fetchNewBooks(1, 5); // 소설 카테고리 (ID: 1)
+        const books = await fetchNewBooks(1, 5); // 문학 카테고리 (ID: 1)
         setNewBooks(books);
       } catch (error) {
         setNewBooks([]);
@@ -1561,121 +1565,6 @@ export default function App() {
           </View>
         )}
 
-
-        {/* Weekly Best Section */}
-        <View style={[styles.sectionHeader, { marginBottom: Spacing.sm, paddingHorizontal: Spacing.md }]}>
-          <SectionTitle>주간 베스트</SectionTitle>
-          <MoreButton onPress={() => {
-            setPreviousView(currentView);
-            setCurrentView('weeklyBestDetail');
-          }} />
-        </View>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.tabs}
-          style={[styles.tabScrollView, { paddingHorizontal: Spacing.md }]}
-        >
-          {CATEGORY_LIST.map((category) => (
-            <TabElement
-              key={category.id}
-              active={activeTab === category.name}
-              onPress={() => setActiveTab(category.name)}
-            >
-              {category.label}
-            </TabElement>
-          ))}
-        </ScrollView>
-        <View style={styles.weeklyBestSection}>
-          {isLoadingBooks ? (
-            <View style={styles.loadingContainer}>
-              <ActivityIndicator size="large" color={Colors.primary500} />
-              <Text style={styles.loadingText}>베스트셀러를 불러오는 중...</Text>
-            </View>
-          ) : booksError ? (
-            <View style={styles.errorContainer}>
-              <Text style={styles.errorText}>{booksError}</Text>
-            </View>
-          ) : (
-            <Animated.ScrollView
-              key={currentBooks.length}
-              ref={bookListScrollRef}
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              snapToInterval={carouselSnap}
-              decelerationRate="fast"
-              contentOffset={{ x: loopOffset * carouselSnap, y: 0 }}
-              style={{ height: 310, opacity: carouselReady ? 1 : 0 }}
-              contentContainerStyle={{ paddingHorizontal: carouselSidePadding, alignItems: 'flex-start' }}
-              scrollEventThrottle={16}
-              onScroll={Animated.event(
-                [{ nativeEvent: { contentOffset: { x: bestScrollX } } }],
-                { useNativeDriver: true }
-              )}
-              onScrollBeginDrag={() => clearInterval(bestAutoSlideRef.current)}
-              onMomentumScrollEnd={(e) => {
-                const len = currentBooks.length;
-                let index = Math.round(e.nativeEvent.contentOffset.x / carouselSnap);
-                // 경계 처리: 첫/끝 복사본이면 중간 복사본으로 점프
-                if (index < len) {
-                  index = index + len;
-                  bookListScrollRef.current?.scrollTo({ x: index * carouselSnap, animated: false });
-                  bestScrollX.setValue(index * carouselSnap);
-                } else if (index >= len * 2) {
-                  index = len + (index % len);
-                  bookListScrollRef.current?.scrollTo({ x: index * carouselSnap, animated: false });
-                  bestScrollX.setValue(index * carouselSnap);
-                }
-                setActiveBestIndex(index);
-                // 자동 슬라이드 재시작
-                clearInterval(bestAutoSlideRef.current);
-                bestAutoSlideRef.current = setInterval(() => {
-                  setActiveBestIndex(prev => {
-                    const next = prev + 1;
-                    if (next >= len * 2) {
-                      bookListScrollRef.current?.scrollTo({ x: next * carouselSnap, animated: true });
-                      const resetIdx = len + (next % len);
-                      setTimeout(() => {
-                        bookListScrollRef.current?.scrollTo({ x: resetIdx * carouselSnap, animated: false });
-                        bestScrollX.setValue(resetIdx * carouselSnap);
-                      }, 350);
-                      return resetIdx;
-                    }
-                    bookListScrollRef.current?.scrollTo({ x: next * carouselSnap, animated: true });
-                    return next;
-                  });
-                }, 4000);
-              }}
-            >
-              {loopedBooks.map((book, index) => (
-                <BestBook
-                  key={`${book.isbn || index}-${index}`}
-                  rank={book.rank}
-                  title={book.title}
-                  author={book.author}
-                  coverImage={book.coverImage}
-                  isbn={book.isbn}
-                  cardWidth={carouselCardWidth}
-                  scrollX={bestScrollX}
-                  index={index}
-                  onPress={() => {
-                    const bookData = {
-                      isbn: book.isbn,
-                      title: book.title,
-                      author: book.author,
-                      coverImage: book.coverImage,
-                    };
-                    setSelectedBook(bookData);
-                    addToRecentBooks(bookData);
-                    setPreviousView(currentView);
-                    setCurrentView('bookDetail');
-                  }}
-                />
-              ))}
-            </Animated.ScrollView>
-          )}
-        </View>
-
         {/* Best Review Section */}
         <View style={[styles.section, { paddingHorizontal: Spacing.md }]}>
           <View style={[styles.sectionHeader, { marginBottom: 8 }]}>
@@ -1936,7 +1825,7 @@ export default function App() {
             startTimerRef={startTimerRef}
             checkTimerConflictRef={checkTimerConflictRef}
             openTimerSheetRef={openTimerSheetRef}
-            onActiveTimerChange={setActiveTimerIsbn}
+            onActiveTimerChange={(isbn) => { setActiveTimerIsbn(isbn); setAdTimerActive(!!isbn); }}
             discardTimerRef={discardTimerRef}
             completeTimerRef={completeTimerRef}
           />
@@ -2158,31 +2047,6 @@ export default function App() {
         />
       )}
 
-
-      {/* WeeklyBestDetail overlay */}
-      {(currentView === 'weeklyBestDetail' || (currentView === 'bookDetail' && previousView === 'weeklyBestDetail')) && (
-        <View style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          zIndex: 500,
-          display: currentView === 'bookDetail' ? 'none' : 'flex',
-        }}>
-          <WeeklyBestDetail
-            onBack={() => {
-              setCurrentView(previousView);
-            }}
-            onBookPress={(book) => {
-              setSelectedBook(book);
-              addToRecentBooks(book);
-              setPreviousView('weeklyBestDetail');
-              setCurrentView('bookDetail');
-            }}
-          />
-        </View>
-      )}
 
       {/* [DEV ONLY] 방만들기 */}
       {__DEV__ && currentView === 'createRoom' && (

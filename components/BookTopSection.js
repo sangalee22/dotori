@@ -72,7 +72,7 @@ export default function BookTopSection({
       {/* Book Info */}
       <View style={styles.bookInfoContainer}>
         {/* Book Cover */}
-        <View style={{ width: displaySize.width, height: displaySize.height, alignSelf: 'center', borderRadius: BorderRadius.sm, overflow: 'hidden' }}>
+        <View style={{ width: displaySize.width, height: displaySize.height, alignSelf: 'center', alignItems: 'center', borderRadius: BorderRadius.sm, overflow: 'hidden' }}>
           {isLoading ? (
             <Skeleton width={164} height={displaySize.height} borderRadius={BorderRadius.sm} />
           ) : coverImage ? (

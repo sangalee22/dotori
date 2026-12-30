@@ -106,7 +106,7 @@ export default function ReadingResultCard({
   const pagesRead = endPage > startPage ? endPage - startPage : endPage;
 
   const progress = totalPages > 0
-    ? `${Math.round((endPage / totalPages) * 100) - Math.round((startPage / totalPages) * 100)}%`
+    ? `${((endPage - startPage) / totalPages * 100).toFixed(1)}%`
     : '-';
 
   // ── Style1: solid background, bottom-heavy layout ──

@@ -65,6 +65,11 @@ target 'dotori' do
     installer.pods_project.targets.each do |target|
       target.build_configurations.each do |config|
         config.build_settings['CLANG_CXX_LANGUAGE_STANDARD'] = 'c++20'
+        # hermes.framework dSYM이 아카이브에 포함되도록 — Upload Symbols Failed 워닝 방지
+        if target.name == 'hermes-engine'
+          config.build_settings['SKIP_INSTALL'] = 'NO'
+          config.build_settings['INSTALL_PATH'] = '$(LOCAL_LIBRARY_DIR)/Frameworks'
+        end
       end
     end
     # Xcode 26: fmt의 consteval 버그 패치

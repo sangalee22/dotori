@@ -12,6 +12,9 @@ const PROD_ID = Platform.OS === 'android'
 const AD_UNIT_ID = __DEV__ ? TEST_ID : PROD_ID;
 
 let admobInitialized = false;
+// 타이머 실행 중 AppOpenAd 노출 방지 — Modal 충돌 (onShow 미발화 → touch freeze) 예방
+let _isTimerActive = false;
+export const setAdTimerActive = (active) => { _isTimerActive = active; };
 
 export default function useAppOpenAd(isLoggedIn) {
   const adRef = useRef(null);
@@ -23,6 +26,11 @@ export default function useAppOpenAd(isLoggedIn) {
 
     let subscription;
     let isMounted = true;
+    const listenerRemovers = [];
+    const removeListeners = () => {
+      listenerRemovers.forEach(r => r?.());
+      listenerRemovers.length = 0;
+    };
 
     const run = async () => {
       try {
@@ -36,19 +44,22 @@ export default function useAppOpenAd(isLoggedIn) {
         const loadAd = () => {
           if (!isMounted) return;
           try {
+            removeListeners();
             const ad = AppOpenAd.createForAdRequest(AD_UNIT_ID);
-            ad.addAdEventListener(AdEventType.LOADED, () => {
-              if (isMounted) isAdLoaded.current = true;
-            });
-            ad.addAdEventListener(AdEventType.CLOSED, () => {
-              if (isMounted) {
-                isAdLoaded.current = false;
-                loadAd();
-              }
-            });
-            ad.addAdEventListener(AdEventType.ERROR, () => {
-              if (isMounted) isAdLoaded.current = false;
-            });
+            listenerRemovers.push(
+              ad.addAdEventListener(AdEventType.LOADED, () => {
+                if (isMounted) isAdLoaded.current = true;
+              }),
+              ad.addAdEventListener(AdEventType.CLOSED, () => {
+                if (isMounted) {
+                  isAdLoaded.current = false;
+                  loadAd();
+                }
+              }),
+              ad.addAdEventListener(AdEventType.ERROR, () => {
+                if (isMounted) isAdLoaded.current = false;
+              }),
+            );
             adRef.current = ad;
             ad.load();
           } catch (e) {
@@ -59,7 +70,7 @@ export default function useAppOpenAd(isLoggedIn) {
 
         subscription = AppState.addEventListener('change', (nextState) => {
           if (appState.current.match(/inactive|background/) && nextState === 'active') {
-            if (isAdLoaded.current && adRef.current) {
+            if (isAdLoaded.current && adRef.current && !_isTimerActive) {
               adRef.current.show().catch(() => {});
             }
           }
@@ -74,6 +85,7 @@ export default function useAppOpenAd(isLoggedIn) {
     return () => {
       isMounted = false;
       subscription?.remove();
+      removeListeners();
     };
   }, [isLoggedIn]);
 }
